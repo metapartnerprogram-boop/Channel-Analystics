@@ -231,13 +231,22 @@ Agar kisi platform mein error aaya ho toh uska exact cause aur quick fix mention
 DATA:
 {json.dumps(data, indent=2, ensure_ascii=False)}
 """
-    resp = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}",
-        json={"contents": [{"parts": [{"text": prompt}]}]},
-        timeout=90,
-    )
-    resp.raise_for_status()
-    return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+    last_err = None
+    for model in ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash-lite"]:
+        resp = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers=headers,
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=90,
+        )
+        if resp.ok:
+            return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+        last_err = f"{model}: {resp.status_code} {resp.text[:200]}"
+    raise RuntimeError(f"All Gemini models failed -> {last_err}")
 
 
 def main():
