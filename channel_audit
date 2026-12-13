@@ -1,0 +1,43 @@
+name: Weekly Channel Audit
+
+on:
+  schedule:
+    - cron: '30 3 * * 0' # Har Sunday subah 9:00 AM IST
+  workflow_dispatch:     # Manual 1-click run button
+
+permissions:
+  contents: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install -r channel-audit-bot/requirements.txt
+
+      - name: Run Channel Audit
+        env:
+          META_USER_TOKEN: ${{ secrets.META_USER_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          IG_ACCOUNT_ID: ${{ secrets.IG_ACCOUNT_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_AUDIT_REFRESH_TOKEN: ${{ secrets.YT_AUDIT_REFRESH_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python channel-audit-bot/audit.py
+
+      - name: Commit Audit Report
+        run: |
+          git config user.name "Channel Audit Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add reports/ LATEST_AUDIT.md
+          git diff --staged --quiet || git commit -m "Weekly Channel Audit $(date +'%Y-%m-%d')"
+          git push
