@@ -5,7 +5,7 @@ import time
 import requests
 
 GRAPH_API = "https://graph.facebook.com/v21.0"
-GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash-lite"]
+GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 
 def get_yt_access_token():
@@ -320,26 +320,37 @@ def call_gemini(prompt, use_search=False):
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
     }
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"maxOutputTokens": 8192},
-    }
-    if use_search:
-        payload["tools"] = [{"google_search": {}}]
+    search_modes = [True, False] if use_search else [False]
+    errors = []
 
-    last_err = None
-    for model in GEMINI_MODELS:
-        resp = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers=headers,
-            json=payload,
-            timeout=120,
-        )
-        if resp.ok:
-            parts = resp.json()["candidates"][0]["content"]["parts"]
-            return "\n".join(p.get("text", "") for p in parts if "text" in p)
-        last_err = f"{model}: {resp.status_code} {resp.text[:250]}"
-    raise RuntimeError(f"All Gemini models failed -> {last_err}")
+    for mode in search_modes:
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": 8192},
+        }
+        if mode:
+            payload["tools"] = [{"google_search": {}}]
+
+        for model in GEMINI_MODELS:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                headers=headers,
+                json=payload,
+                timeout=180,
+            )
+            if resp.status_code == 429:
+                time.sleep(25)
+                resp = requests.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    headers=headers,
+                    json=payload,
+                    timeout=180,
+                )
+            if resp.ok:
+                parts = resp.json()["candidates"][0]["content"]["parts"]
+                return "\n".join(p.get("text", "") for p in parts if "text" in p)
+            errors.append(f"{model}(search={mode}): {resp.status_code} {resp.text[:150]}")
+    raise RuntimeError("All Gemini models failed -> " + " | ".join(errors))
 
 
 def generate_master_audit(data, today):
@@ -374,7 +385,7 @@ LIVE ANALYTICS JSON:
 {data_str}
 """
     part_1 = call_gemini(prompt_1, use_search=False)
-    time.sleep(3)
+    time.sleep(15)
 
     # PASS 2: Parts 11 to 18 (LIVE Google Search Competitor Intelligence & Trends)
     prompt_2 = f"""
@@ -396,7 +407,7 @@ CREATOR LIVE DATA SUMMARY:
 {data_str}
 """
     part_2 = call_gemini(prompt_2, use_search=True)
-    time.sleep(3)
+    time.sleep(15)
 
     # PASS 3: Parts 19 to 27 (Monetization, 30 Ideas, 30-Day Calendar, Roadmaps & Final Scorecard)
     prompt_3 = f"""
