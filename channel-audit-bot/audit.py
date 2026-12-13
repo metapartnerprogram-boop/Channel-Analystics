@@ -332,24 +332,27 @@ def call_gemini(prompt, use_search=False):
             payload["tools"] = [{"google_search": {}}]
 
         for model in GEMINI_MODELS:
-            resp = requests.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                headers=headers,
-                json=payload,
-                timeout=180,
-            )
-            if resp.status_code == 429:
-                time.sleep(25)
+            try:
                 resp = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     headers=headers,
                     json=payload,
-                    timeout=180,
+                    timeout=300,
                 )
-            if resp.ok:
-                parts = resp.json()["candidates"][0]["content"]["parts"]
-                return "\n".join(p.get("text", "") for p in parts if "text" in p)
-            errors.append(f"{model}(search={mode}): {resp.status_code} {resp.text[:150]}")
+                if resp.status_code == 429:
+                    time.sleep(25)
+                    resp = requests.post(
+                        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                        headers=headers,
+                        json=payload,
+                        timeout=300,
+                    )
+                if resp.ok:
+                    parts = resp.json()["candidates"][0]["content"]["parts"]
+                    return "\n".join(p.get("text", "") for p in parts if "text" in p)
+                errors.append(f"{model}(search={mode}): {resp.status_code} {resp.text[:150]}")
+            except requests.exceptions.RequestException as ex:
+                errors.append(f"{model}(search={mode}): {type(ex).__name__}")
     raise RuntimeError("All Gemini models failed -> " + " | ".join(errors))
 
 
@@ -409,15 +412,27 @@ CREATOR LIVE DATA SUMMARY:
     part_2 = call_gemini(prompt_2, use_search=True)
     time.sleep(15)
 
-    # PASS 3: Parts 19 to 27 (Monetization, 30 Ideas, 30-Day Calendar, Roadmaps & Final Scorecard)
-    prompt_3 = f"""
+    # PASS 3A: Parts 19 to 22 (Monetization, Repurposing, 30 Ideas & 30-Day Calendar)
+    prompt_3a = f"""
 Act as a Chief Content Officer & Monetization Strategist.
 {rules}
-Based on the creator's live data and the audit findings, deliver **PARTS 19 to 27** in full depth:
+Deliver **PARTS 19 to 22** cleanly and concisely (use compact Markdown tables):
 - **PART 19: MONETIZATION & BRAND AUDIT** (Current eligibility vs future opportunities for YouTube, Facebook, Instagram, sponsorships, affiliates, brand positioning).
-- **PART 20: CONTENT REPURPOSING STRATEGY** (How 1 original idea adapts cleanly into YT Shorts, YT Long, FB Reels, FB Posts, IG Reels, IG Carousels, IG Stories with distinct hooks/CTAs).
-- **PART 21: NEXT 30 VIRAL CONTENT IDEAS** (Table/list of 30 researched, non-repetitive ideas — avoid repeating titles already in recent_20_videos/media — with Topic, Title, 3-Sec Hook, Thumbnail/Cover, Caption, Target Audience, Demand, Competition, Trend Potential, Best Platform, Reason Now, Priority Score /100; separate Shorts/Reels, Long-Form, Carousels/Posts).
-- **PART 22: 30-DAY CONTENT CALENDAR** (Day 1 to Day 30 table: Day, Platform, Topic, Format, Title, Hook, CTA, Keywords/Hashtags, Objective, Priority — realistic 1–2 high-quality uploads/day pace).
+- **PART 20: CONTENT REPURPOSING STRATEGY** (How 1 original idea adapts into YT Shorts, YT Long, FB Reels, FB Posts, IG Reels, IG Carousels, IG Stories with distinct hooks/CTAs).
+- **PART 21: NEXT 30 VIRAL CONTENT IDEAS** (Compact table of 30 non-repetitive ideas — do not repeat titles in recent_20_videos/media — with #, Topic, Title, 3-Sec Hook, Format, Best Platform, Demand/Comp, Priority /100; group into Shorts/Reels, Long-Form, Carousels/Posts).
+- **PART 22: 30-DAY CONTENT CALENDAR** (Compact Day 1 to Day 30 table: Day, Platform, Format, Topic/Title, Hook, CTA, Objective, Priority — realistic 1–2 uploads/day pace).
+
+CREATOR LIVE DATA:
+{data_str}
+"""
+    part_3a = call_gemini(prompt_3a, use_search=False)
+    time.sleep(15)
+
+    # PASS 3B: Parts 23 to 27 (Roadmaps, Risk, Dashboard, Emergency Plan & Final Scorecard)
+    prompt_3b = f"""
+Act as a Chief Growth Strategist & Algorithm Risk Auditor.
+{rules}
+Deliver **PARTS 23 to 27** in full depth:
 - **PART 23: COMPETITOR-BEATING GROWTH STRATEGY** (7-day, 15-day, 30-day, 60-day, and 90-day roadmap).
 - **PART 24: RISK, COPYRIGHT & POLICY AUDIT** (AI/reused content risks, copyright/audio safety, policy compliance & prevention checklist).
 - **PART 25: WEEKLY PERFORMANCE DASHBOARD** (Exact week-over-week KPI tracking table & targets).
@@ -427,14 +442,15 @@ Based on the creator's live data and the audit findings, deliver **PARTS 19 to 2
 CREATOR LIVE DATA:
 {data_str}
 """
-    part_3 = call_gemini(prompt_3, use_search=False)
+    part_3b = call_gemini(prompt_3b, use_search=False)
 
     return (
         f"# ULTIMATE SOCIAL MEDIA MASTER AUDIT ({today})\n\n"
         f"> **Auto-Generated via GitHub Actions** | Live YouTube + Facebook + Instagram APIs + Live Google Search Grounding\n\n"
         f"{part_1}\n\n"
         f"{part_2}\n\n"
-        f"{part_3}\n"
+        f"{part_3a}\n\n"
+        f"{part_3b}\n"
     )
 
 
