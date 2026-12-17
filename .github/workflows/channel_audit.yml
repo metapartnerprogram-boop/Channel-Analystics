@@ -4,6 +4,17 @@ on:
   schedule:
     - cron: '30 3 * * 0' # Har Sunday subah 9:00 AM IST
   workflow_dispatch:     # Manual 1-click run button
+    inputs:
+      channel:
+        description: 'Kaunsa channel audit karna hai?'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - overthinking_seeker
+          - khaoftoon
+          - bgmi
 
 permissions:
   contents: write
@@ -23,15 +34,34 @@ jobs:
       - name: Install dependencies
         run: pip install -r channel-audit-bot/requirements.txt
 
-      - name: Run Channel Audit
+      - name: Run Multi-Channel Audit
         env:
-          META_USER_TOKEN: ${{ secrets.META_USER_TOKEN }}
-          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
-          IG_ACCOUNT_ID: ${{ secrets.IG_ACCOUNT_ID }}
+          TARGET_CHANNEL: ${{ github.event.inputs.channel || 'all' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+          # Channel 1: Overthinking Seeker (existing secret names)
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_AUDIT_REFRESH_TOKEN: ${{ secrets.YT_AUDIT_REFRESH_TOKEN }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          META_USER_TOKEN: ${{ secrets.META_USER_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          IG_ACCOUNT_ID: ${{ secrets.IG_ACCOUNT_ID }}
+
+          # Channel 2: KhaofToon
+          KT_YT_CLIENT_ID: ${{ secrets.KT_YT_CLIENT_ID }}
+          KT_YT_CLIENT_SECRET: ${{ secrets.KT_YT_CLIENT_SECRET }}
+          KT_YT_AUDIT_REFRESH_TOKEN: ${{ secrets.KT_YT_AUDIT_REFRESH_TOKEN }}
+          KT_META_USER_TOKEN: ${{ secrets.KT_META_USER_TOKEN }}
+          KT_FB_PAGE_ID: ${{ secrets.KT_FB_PAGE_ID }}
+          KT_IG_ACCOUNT_ID: ${{ secrets.KT_IG_ACCOUNT_ID }}
+
+          # Channel 3: BGMI
+          BGMI_YT_CLIENT_ID: ${{ secrets.BGMI_YT_CLIENT_ID }}
+          BGMI_YT_CLIENT_SECRET: ${{ secrets.BGMI_YT_CLIENT_SECRET }}
+          BGMI_YT_AUDIT_REFRESH_TOKEN: ${{ secrets.BGMI_YT_AUDIT_REFRESH_TOKEN }}
+          BGMI_META_USER_TOKEN: ${{ secrets.BGMI_META_USER_TOKEN }}
+          BGMI_FB_PAGE_ID: ${{ secrets.BGMI_FB_PAGE_ID }}
+          BGMI_IG_ACCOUNT_ID: ${{ secrets.BGMI_IG_ACCOUNT_ID }}
         run: python channel-audit-bot/audit.py
 
       - name: Commit Audit Report
