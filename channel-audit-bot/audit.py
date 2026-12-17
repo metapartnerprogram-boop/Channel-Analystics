@@ -7,55 +7,40 @@ import requests
 GRAPH_API = "https://graph.facebook.com/v21.0"
 GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
-# Channel registry: each channel has its own completely separate OAuth Client ID,
-# Client Secret, Refresh Token, Meta Token, Facebook Page ID, and Instagram ID.
-# Only GEMINI_API_KEY is shared across all 3 channels.
-CHANNELS = [
-    {
-        "slug": "overthinking_seeker",
+CHANNEL_META = {
+    "overthinking_seeker": {
         "name": "Overthinking Seeker",
         "niche": "Indian Hinglish psychology / daily life facts / health glitches / animated explainer Shorts & Reels",
-        "yt_client_id": "YT_CLIENT_ID",
-        "yt_client_secret": "YT_CLIENT_SECRET",
-        "yt_refresh_token": "YT_AUDIT_REFRESH_TOKEN",
-        "meta_token": "META_USER_TOKEN",
-        "fb_page_id": "FB_PAGE_ID",
-        "ig_account_id": "IG_ACCOUNT_ID",
     },
-    {
-        "slug": "khaoftoon",
+    "khaoftoon": {
         "name": "KhaofToon",
         "niche": "Indian Hinglish 2D animated horror stories / paranormal / 'ghar ke niyam' suspense Shorts & Reels",
-        "yt_client_id": "KT_YT_CLIENT_ID",
-        "yt_client_secret": "KT_YT_CLIENT_SECRET",
-        "yt_refresh_token": "KT_YT_AUDIT_REFRESH_TOKEN",
-        "meta_token": "KT_META_USER_TOKEN",
-        "fb_page_id": "KT_FB_PAGE_ID",
-        "ig_account_id": "KT_IG_ACCOUNT_ID",
     },
-    {
-        "slug": "bgmi",
+    "bgmi": {
         "name": "BGMI",
         "niche": "Indian BGMI / Battlegrounds Mobile India gaming news, leaks, updates, tips & gameplay Shorts & Reels",
-        "yt_client_id": "BGMI_YT_CLIENT_ID",
-        "yt_client_secret": "BGMI_YT_CLIENT_SECRET",
-        "yt_refresh_token": "BGMI_YT_AUDIT_REFRESH_TOKEN",
-        "meta_token": "BGMI_META_USER_TOKEN",
-        "fb_page_id": "BGMI_FB_PAGE_ID",
-        "ig_account_id": "BGMI_IG_ACCOUNT_ID",
     },
-]
+}
 
 
-def _env(key):
-    val = os.environ.get(key, "").strip()
-    return val or None
+def load_config():
+    raw = os.environ.get("AUDIT_CONFIG", "").strip()
+    if not raw:
+        raise ValueError("Missing AUDIT_CONFIG secret in GitHub Actions.")
+    return json.loads(raw)
 
 
-def get_yt_access_token(cfg):
-    client_id = _env(cfg["yt_client_id"])
-    client_secret = _env(cfg["yt_client_secret"])
-    refresh_token = _env(cfg["yt_refresh_token"])
+def _clean(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s or None
+
+
+def get_yt_access_token(yt_cfg):
+    client_id = _clean(yt_cfg.get("client_id"))
+    client_secret = _clean(yt_cfg.get("client_secret"))
+    refresh_token = _clean(yt_cfg.get("refresh_token"))
     if not (client_id and client_secret and refresh_token):
         return None
     resp = requests.post(
@@ -72,14 +57,13 @@ def get_yt_access_token(cfg):
     return resp.json()["access_token"]
 
 
-def fetch_youtube_audit(cfg):
+def fetch_youtube_audit(yt_cfg):
     try:
-        token = get_yt_access_token(cfg)
+        token = get_yt_access_token(yt_cfg)
         if not token:
-            return {"skipped": "Missing YouTube secrets for this channel"}
+            return {"skipped": "Missing YouTube values in AUDIT_CONFIG"}
         headers = {"Authorization": f"Bearer {token}"}
 
-        # 1. Channel profile, branding, stats & uploads playlist
         ch_resp = requests.get(
             "https://www.googleapis.com/youtube/v3/channels",
             params={"part": "snippet,statistics,contentDetails,status,brandingSettings", "mine": "true"},
@@ -89,7 +73,6 @@ def fetch_youtube_audit(cfg):
         ch = ch_resp["items"][0]
         uploads_id = ch["contentDetails"]["relatedPlaylists"]["uploads"]
 
-        # 2. Playlists count & titles
         pl_list = requests.get(
             "https://www.googleapis.com/youtube/v3/playlists",
             params={"part": "snippet,contentDetails", "mine": "true", "maxResults": 15},
@@ -101,7 +84,6 @@ def fetch_youtube_audit(cfg):
             for p in pl_list.get("items", [])
         ]
 
-        # 3. Latest 20 videos with full metadata & status
         pl_resp = requests.get(
             "https://www.googleapis.com/youtube/v3/playlistItems",
             params={"part": "contentDetails", "playlistId": uploads_id, "maxResults": 20},
@@ -134,7 +116,6 @@ def fetch_youtube_audit(cfg):
                     "comments": int(v["statistics"].get("commentCount", 0)),
                 })
 
-        # 4. Last 28 days Analytics (overview, top 20 videos, traffic sources, demographics)
         end_date = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
         start_date = (datetime.date.today() - datetime.timedelta(days=29)).isoformat()
 
@@ -148,27 +129,6 @@ def fetch_youtube_audit(cfg):
                 timeout=30,
             ).json()
 
-        an_overview = yt_analytics({
-            "metrics": "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost,likes,comments,shares",
-        })
-        an_top_videos = yt_analytics({
-            "dimensions": "video",
-            "metrics": "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained",
-            "sort": "-views",
-            "maxResults": 20,
-        })
-        an_traffic = yt_analytics({
-            "dimensions": "insightTrafficSourceType",
-            "metrics": "views,estimatedMinutesWatched",
-            "sort": "-views",
-        })
-        an_countries = yt_analytics({
-            "dimensions": "country",
-            "metrics": "views,estimatedMinutesWatched",
-            "sort": "-views",
-            "maxResults": 10,
-        })
-
         return {
             "channel_id": ch["id"],
             "channel_name": ch["snippet"]["title"],
@@ -177,24 +137,39 @@ def fetch_youtube_audit(cfg):
             "country": ch["snippet"].get("country"),
             "statistics": ch["statistics"],
             "playlists": playlists,
-            "analytics_28d_overview": an_overview,
-            "analytics_28d_traffic_sources": an_traffic,
-            "analytics_28d_top_countries": an_countries,
-            "analytics_28d_top_videos": an_top_videos,
+            "analytics_28d_overview": yt_analytics({
+                "metrics": "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost,likes,comments,shares",
+            }),
+            "analytics_28d_traffic_sources": yt_analytics({
+                "dimensions": "insightTrafficSourceType",
+                "metrics": "views,estimatedMinutesWatched",
+                "sort": "-views",
+            }),
+            "analytics_28d_top_countries": yt_analytics({
+                "dimensions": "country",
+                "metrics": "views,estimatedMinutesWatched",
+                "sort": "-views",
+                "maxResults": 10,
+            }),
+            "analytics_28d_top_videos": yt_analytics({
+                "dimensions": "video",
+                "metrics": "views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained",
+                "sort": "-views",
+                "maxResults": 20,
+            }),
             "recent_20_videos": recent_videos,
         }
     except Exception as e:
         return {"error": str(e)}
 
 
-def fetch_facebook_audit(cfg):
+def fetch_facebook_audit(meta_cfg):
     try:
-        user_token = _env(cfg["meta_token"])
-        page_id = _env(cfg["fb_page_id"])
+        user_token = _clean(meta_cfg.get("meta_user_token"))
+        page_id = _clean(meta_cfg.get("fb_page_id"))
         if not (user_token and page_id):
-            return {"skipped": "Missing Facebook secrets for this channel"}
+            return {"skipped": "Missing Facebook values in AUDIT_CONFIG"}
 
-        # 1. Page profile & Page Access Token
         page_info = requests.get(
             f"{GRAPH_API}/{page_id}",
             params={
@@ -205,7 +180,6 @@ def fetch_facebook_audit(cfg):
         ).json()
         page_token = page_info.get("access_token", user_token)
 
-        # 2. Facebook Reels
         reels_resp = requests.get(
             f"{GRAPH_API}/{page_id}/video_reels",
             params={
@@ -228,7 +202,6 @@ def fetch_facebook_audit(cfg):
             for r in reels_resp.get("data", [])
         ]
 
-        # 3. Facebook Videos fallback
         videos_resp = requests.get(
             f"{GRAPH_API}/{page_id}/videos",
             params={
@@ -252,7 +225,6 @@ def fetch_facebook_audit(cfg):
             for v in videos_resp.get("data", [])
         ]
 
-        # 4. Standard Posts
         posts_resp = requests.get(
             f"{GRAPH_API}/{page_id}/posts",
             params={
@@ -273,7 +245,6 @@ def fetch_facebook_audit(cfg):
             for p in posts_resp.get("data", [])
         ]
 
-        # 5. Page Insights (safe per-metric fetch)
         insights = {}
         for metric in [
             "page_impressions_unique",
@@ -307,12 +278,12 @@ def fetch_facebook_audit(cfg):
         return {"error": str(e)}
 
 
-def fetch_instagram_audit(cfg):
+def fetch_instagram_audit(meta_cfg):
     try:
-        token = _env(cfg["meta_token"])
-        ig_id = _env(cfg["ig_account_id"])
+        token = _clean(meta_cfg.get("meta_user_token"))
+        ig_id = _clean(meta_cfg.get("ig_account_id"))
         if not (token and ig_id):
-            return {"skipped": "Missing Instagram secrets for this channel"}
+            return {"skipped": "Missing Instagram values in AUDIT_CONFIG"}
 
         profile = requests.get(
             f"{GRAPH_API}/{ig_id}",
@@ -369,8 +340,7 @@ def fetch_instagram_audit(cfg):
         return {"error": str(e)}
 
 
-def call_gemini(prompt, use_search=False):
-    api_key = os.environ["GEMINI_API_KEY"]
+def call_gemini(api_key, prompt, use_search=False):
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
@@ -411,13 +381,13 @@ def call_gemini(prompt, use_search=False):
     raise RuntimeError("All Gemini models failed -> " + " | ".join(errors))
 
 
-def generate_master_audit(cfg, data, today):
+def generate_master_audit(api_key, name, niche, data, today):
     data_str = json.dumps(data, indent=2, ensure_ascii=False)
     rules = f"""
-STRICT RESEARCH & EVIDENCE RULES (Audit Date: {today} | Brand: {cfg['name']}):
+STRICT RESEARCH & EVIDENCE RULES (Audit Date: {today} | Brand: {name}):
 - Language: Natural Hinglish (clean Markdown headings, tables, bullet points).
 - Never invent views, followers, CTR, impressions, retention, or competitor numbers. Clearly mark unavailable API metrics as "Unavailable via API (Manual Studio Screenshot Required)".
-- If any platform shows `"skipped"`, state clearly that its secrets are not configured yet and skip fabricating metrics for it.
+- If any platform shows `"skipped"`, state clearly that its values are not configured yet and skip fabricating metrics for it.
 - Separate Facts, Estimates, Assumptions, and Recommendations clearly.
 - Never automatically blame "shadowban" — diagnose with evidence first.
 - Never guarantee viral views or Day 1 minimums.
@@ -427,7 +397,7 @@ STRICT RESEARCH & EVIDENCE RULES (Audit Date: {today} | Brand: {cfg['name']}):
 Act as a World-Class Social Media Growth Strategist, YouTube/Facebook/Instagram Algorithm Analyst & Distribution Troubleshooting Expert.
 {rules}
 
-Using the LIVE JSON analytics below for **{cfg['name']}**, deliver **PARTS 1 to 10** of the ULTIMATE SOCIAL MEDIA MASTER AUDIT in full depth:
+Using the LIVE JSON analytics below for **{name}**, deliver **PARTS 1 to 10** of the ULTIMATE SOCIAL MEDIA MASTER AUDIT in full depth:
 - **PART 1: COMPLETE ACCOUNT HEALTH AUDIT** (Audit YouTube, Facebook, Instagram separately across branding, bio, posting frequency, views, reach, engagement, growth, traffic sources, best/worst content; give each platform a Score /100).
 - **PART 2: LATEST 10–20 CONTENT AUDIT** (Table + item-by-item analysis of recent uploads across platforms: topic, hook, title/caption, views/reach/retention/saves/shares, why it won or failed, specific fix).
 - **PART 3: YOUTUBE DEEP AUDIT** (Growth, watch time, AVD, AVP, traffic sources, Shorts vs long-form, upload consistency, playlists, monetization eligibility, reused-content risk, historical comparison).
@@ -442,13 +412,13 @@ Using the LIVE JSON analytics below for **{cfg['name']}**, deliver **PARTS 1 to 
 LIVE ANALYTICS JSON:
 {data_str}
 """
-    part_1 = call_gemini(prompt_1, use_search=False)
+    part_1 = call_gemini(api_key, prompt_1, use_search=False)
     time.sleep(15)
 
     prompt_2 = f"""
 Act as a Competitor Intelligence Researcher, Market Researcher, SEO Specialist & Audience Psychologist.
 {rules}
-Use Google Search to research REAL, CURRENT (as of {today}) competitors, niche demand, and trending topics in this creator's exact niche ({cfg['niche']}). Cite public sources/handles where found and NEVER pretend private competitor analytics are available.
+Use Google Search to research REAL, CURRENT (as of {today}) competitors, niche demand, and trending topics in this creator's exact niche ({niche}). Cite public sources/handles where found and NEVER pretend private competitor analytics are available.
 
 Deliver **PARTS 11 to 18** in full depth:
 - **PART 11: COMPETITOR INTELLIGENCE** (Analyze 10 relevant real competitors across YouTube, Facebook & Instagram — Direct, Emerging, Fast-growing, Market Leaders, Format References — covering positioning, public scale, breakout formats, hooks, gaps, and how to beat them with original content).
@@ -463,7 +433,7 @@ Deliver **PARTS 11 to 18** in full depth:
 CREATOR LIVE DATA SUMMARY:
 {data_str}
 """
-    part_2 = call_gemini(prompt_2, use_search=True)
+    part_2 = call_gemini(api_key, prompt_2, use_search=True)
     time.sleep(15)
 
     prompt_3a = f"""
@@ -478,7 +448,7 @@ Deliver **PARTS 19 to 22** cleanly and concisely (use compact Markdown tables):
 CREATOR LIVE DATA:
 {data_str}
 """
-    part_3a = call_gemini(prompt_3a, use_search=False)
+    part_3a = call_gemini(api_key, prompt_3a, use_search=False)
     time.sleep(15)
 
     prompt_3b = f"""
@@ -494,10 +464,10 @@ Deliver **PARTS 23 to 27** in full depth:
 CREATOR LIVE DATA:
 {data_str}
 """
-    part_3b = call_gemini(prompt_3b, use_search=False)
+    part_3b = call_gemini(api_key, prompt_3b, use_search=False)
 
     return (
-        f"# {cfg['name'].upper()} — MASTER AUDIT ({today})\n\n"
+        f"# {name.upper()} — MASTER AUDIT ({today})\n\n"
         f"> **Auto-Generated via GitHub Actions** | Live YouTube + Facebook + Instagram APIs + Live Google Search Grounding\n\n"
         f"{part_1}\n\n"
         f"{part_2}\n\n"
@@ -514,62 +484,75 @@ def has_any_platform_data(raw_data):
     return False
 
 
-def update_root_index(today):
+def update_root_index(slugs, today):
     lines = [
         f"# Channel Analytics — Latest Audits ({today})",
         "",
         "> Har channel ka latest 27-part audit report neeche links mein available hai:",
         "",
     ]
-    for cfg in CHANNELS:
-        latest_path = f"reports/{cfg['slug']}/LATEST_AUDIT.md"
+    for slug in slugs:
+        name = CHANNEL_META.get(slug, {}).get("name", slug)
+        latest_path = f"reports/{slug}/LATEST_AUDIT.md"
         if os.path.exists(latest_path):
-            lines.append(f"- **{cfg['name']}:** [{latest_path}]({latest_path})")
+            lines.append(f"- **{name}:** [{latest_path}]({latest_path})")
         else:
-            lines.append(f"- **{cfg['name']}:** *Pending setup / not run yet*")
+            lines.append(f"- **{name}:** *Pending setup / not run yet*")
     with open("LATEST_AUDIT.md", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
 
 def main():
-    today = datetime.date.today().isoformat()
+    config = load_config()
+    gemini_key = _clean(os.environ.get("GEMINI_API_KEY"))
+    if not gemini_key:
+        raise ValueError("Missing GEMINI_API_KEY secret in GitHub Actions.")
+
+    channels_cfg = config.get("channels", {})
+    all_slugs = list(channels_cfg.keys())
     target = os.environ.get("TARGET_CHANNEL", "all").strip().lower() or "all"
+    selected_slugs = all_slugs if target == "all" else [s for s in all_slugs if s == target]
+    if not selected_slugs:
+        raise ValueError(f"Channel '{target}' not found in AUDIT_CONFIG['channels'].")
 
-    selected = CHANNELS if target == "all" else [c for c in CHANNELS if c["slug"] == target]
-    if not selected:
-        raise ValueError(f"Unknown TARGET_CHANNEL: {target}")
+    today = datetime.date.today().isoformat()
 
-    for cfg in selected:
-        print(f"=== Running audit for {cfg['name']} ({cfg['slug']}) ===")
+    for idx, slug in enumerate(selected_slugs):
+        ch_cfg = channels_cfg[slug] or {}
+        meta = CHANNEL_META.get(slug, {"name": slug, "niche": "Indian Hinglish short-form content"})
+        name = ch_cfg.get("name") or meta["name"]
+        niche = ch_cfg.get("niche") or meta["niche"]
+
+        print(f"=== Running audit for {name} ({slug}) ===")
         raw_data = {
             "audit_date": today,
-            "channel_slug": cfg["slug"],
-            "channel_label": cfg["name"],
-            "youtube": fetch_youtube_audit(cfg),
-            "facebook": fetch_facebook_audit(cfg),
-            "instagram": fetch_instagram_audit(cfg),
+            "channel_slug": slug,
+            "channel_label": name,
+            "youtube": fetch_youtube_audit(ch_cfg.get("youtube", {})),
+            "facebook": fetch_facebook_audit(ch_cfg.get("meta", {})),
+            "instagram": fetch_instagram_audit(ch_cfg.get("meta", {})),
         }
 
-        out_dir = os.path.join("reports", cfg["slug"])
+        out_dir = os.path.join("reports", slug)
         os.makedirs(out_dir, exist_ok=True)
         with open(os.path.join(out_dir, f"raw_{today}.json"), "w", encoding="utf-8") as f:
             json.dump(raw_data, f, indent=2, ensure_ascii=False)
 
         if not has_any_platform_data(raw_data):
-            print(f"Skipping Gemini report for {cfg['name']}: no platform secrets configured or all failed.")
+            print(f"Skipping Gemini report for {name}: no valid platform data.")
             continue
 
-        master_report = generate_master_audit(cfg, raw_data, today)
+        master_report = generate_master_audit(gemini_key, name, niche, raw_data, today)
         with open(os.path.join(out_dir, f"master_audit_{today}.md"), "w", encoding="utf-8") as f:
             f.write(master_report)
         with open(os.path.join(out_dir, "LATEST_AUDIT.md"), "w", encoding="utf-8") as f:
             f.write(master_report)
 
-        print(f"Completed 27-Part Master Audit for {cfg['name']}!")
-        if cfg != selected[-1]:
+        print(f"Completed 27-Part Master Audit for {name}!")
+        if idx < len(selected_slugs) - 1:
             time.sleep(20)
 
-    update_root_index(today)
+    update_root_index(all_slugs, today)
     print("All selected channel audits finished!")
 
 
