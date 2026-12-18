@@ -2,7 +2,7 @@ name: Weekly Channel Audit
 
 on:
   schedule:
-    - cron: '30 3 * * 0' # Har Sunday subah 9:00 AM IST
+        - cron: '30 23 * * *' # Roz subah 5:00 AM IST (23:30 UTC)
   workflow_dispatch:     # Manual 1-click run button
     inputs:
       channel:
