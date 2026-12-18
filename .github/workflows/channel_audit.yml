@@ -6,7 +6,7 @@ on:
   workflow_dispatch:     # Manual 1-click run button
     inputs:
       channel:
-        description: 'Kaunsa channel audit karna hai?'
+        description: 'Kaunsa channel sync karna hai?'
         required: true
         default: 'all'
         type: choice
@@ -34,22 +34,10 @@ jobs:
       - name: Install dependencies
         run: pip install -r channel-audit-bot/requirements.txt
 
-      - name: Run Multi-Channel Audit
+      - name: Sync Channels to Google Sheets
         env:
           TARGET_CHANNEL: ${{ github.event.inputs.channel || 'all' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AUDIT_CONFIG: ${{ secrets.AUDIT_CONFIG }}
           GSHEET_ID: ${{ secrets.GSHEET_ID }}
           GSHEET_SA_JSON: ${{ secrets.GSHEET_SA_JSON }}
         run: python channel-audit-bot/audit.py
-
-      - name: Upload Audit Reports Artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: channel-audit-reports-${{ github.run_id }}
-          path: |
-            reports/
-            LATEST_AUDIT.md
-          retention-days: 30
-          if-no-files-found: warn
