@@ -5,7 +5,9 @@ import time
 import requests
 
 GRAPH_API = "https://graph.facebook.com/v21.0"
+SHEETS_API = "https://sheets.googleapis.com/v4/spreadsheets"
 GEMINI_MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
 CHANNEL_META = {
     "overthinking_seeker": {
@@ -22,6 +24,42 @@ CHANNEL_META = {
     },
 }
 
+OVERVIEW_HEADERS = [
+    "Audit Date",
+    "Channel",
+    "YT Handle",
+    "YT Subs",
+    "YT Lifetime Views",
+    "YT Videos",
+    "YT 28d Views",
+    "YT 28d Watch Min",
+    "YT 28d AVD (s)",
+    "YT 28d AVP (%)",
+    "YT 28d Net Subs",
+    "FB Followers",
+    "FB 28d Video Views",
+    "FB 28d Engagements",
+    "IG Followers",
+    "IG Media Count",
+    "IG Avg Reach",
+    "IG Avg Interactions",
+    "Status Notes",
+]
+
+CONTENT_HEADERS = [
+    "Audit Date",
+    "Channel",
+    "Platform",
+    "Published (IST)",
+    "Duration",
+    "Title / Caption",
+    "Views / Reach",
+    "Likes",
+    "Comments",
+    "Saves",
+    "Shares",
+]
+
 
 def load_config():
     raw = os.environ.get("AUDIT_CONFIG", "").strip()
@@ -35,6 +73,19 @@ def _clean(val):
         return None
     s = str(val).strip()
     return s or None
+
+
+def _to_ist(iso_str):
+    if not iso_str:
+        return ""
+    try:
+        s = iso_str.replace("Z", "+00:00")
+        if s.endswith("+0000"):
+            s = s[:-5] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s).astimezone(IST)
+        return dt.strftime("%Y-%m-%d %I:%M %p IST")
+    except Exception:
+        return iso_str
 
 
 def get_yt_access_token(yt_cfg):
@@ -340,6 +391,187 @@ def fetch_instagram_audit(meta_cfg):
         return {"error": str(e)}
 
 
+# --- Google Sheets Auto-Sync ---
+
+def _get_sheets_token():
+    sa_raw = _clean(os.environ.get("GSHEET_SA_JSON"))
+    sheet_id = _clean(os.environ.get("GSHEET_ID"))
+    if not (sa_raw and sheet_id):
+        return None, None
+    from google.oauth2 import service_account
+    from google.auth.transport.requests import Request as GoogleAuthRequest
+
+    info = json.loads(sa_raw)
+    creds = service_account.Credentials.from_service_account_info(
+        info,
+        scopes=["https://www.googleapis.com/auth/spreadsheets"],
+    )
+    creds.refresh(GoogleAuthRequest())
+    return sheet_id, creds.token
+
+
+def _ensure_tabs(sheet_id, headers, tab_headers):
+    meta = requests.get(f"{SHEETS_API}/{sheet_id}", params={"fields": "sheets.properties.title"}, headers=headers, timeout=30)
+    meta.raise_for_status()
+    existing = {s["properties"]["title"] for s in meta.json().get("sheets", [])}
+
+    add_reqs = [
+        {"addSheet": {"properties": {"title": name}}}
+        for name in tab_headers
+        if name not in existing
+    ]
+    if add_reqs:
+        requests.post(
+            f"{SHEETS_API}/{sheet_id}:batchUpdate",
+            headers=headers,
+            json={"requests": add_reqs},
+            timeout=30,
+        ).raise_for_status()
+
+    for tab, hdr in tab_headers.items():
+        r = requests.get(
+            f"{SHEETS_API}/{sheet_id}/values/{tab}!A1:A1",
+            headers=headers,
+            timeout=30,
+        ).json()
+        if not r.get("values"):
+            requests.put(
+                f"{SHEETS_API}/{sheet_id}/values/{tab}!A1",
+                params={"valueInputOption": "RAW"},
+                headers=headers,
+                json={"values": [hdr]},
+                timeout=30,
+            ).raise_for_status()
+
+
+def _append_rows(sheet_id, headers, tab, rows):
+    if not rows:
+        return
+    requests.post(
+        f"{SHEETS_API}/{sheet_id}/values/{tab}!A1:append",
+        params={"valueInputOption": "USER_ENTERED", "insertDataOption": "INSERT_ROWS"},
+        headers=headers,
+        json={"values": rows},
+        timeout=30,
+    ).raise_for_status()
+
+
+def sync_to_google_sheets(all_raw_data):
+    sheet_id, token = _get_sheets_token()
+    if not sheet_id:
+        print("Google Sheets sync skipped (GSHEET_ID or GSHEET_SA_JSON not set).")
+        return
+
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    _ensure_tabs(
+        sheet_id,
+        headers,
+        {"Weekly_Overview": OVERVIEW_HEADERS, "Recent_Content": CONTENT_HEADERS},
+    )
+
+    overview_rows = []
+    content_rows = []
+
+    for raw in all_raw_data:
+        today = raw["audit_date"]
+        name = raw["channel_label"]
+        notes = []
+
+        # YouTube
+        yt = raw.get("youtube", {})
+        yt_handle = yt_subs = yt_views = yt_vids = ""
+        yt_28_v = yt_28_m = yt_28_avd = yt_28_avp = yt_28_ns = ""
+        if "error" in yt:
+            notes.append(f"YT error: {yt['error'][:80]}")
+        elif "skipped" in yt:
+            notes.append("YT skipped")
+        else:
+            st = yt.get("statistics", {})
+            yt_handle = yt.get("custom_url", "")
+            yt_subs = int(st.get("subscriberCount", 0))
+            yt_views = int(st.get("viewCount", 0))
+            yt_vids = int(st.get("videoCount", 0))
+            an = yt.get("analytics_28d_overview", {})
+            if an.get("rows"):
+                row = an["rows"][0]
+                yt_28_v = row[0]
+                yt_28_m = row[1]
+                yt_28_avd = row[2]
+                yt_28_avp = row[3]
+                yt_28_ns = row[4] - row[5]
+            elif "error" in an:
+                notes.append("YT Analytics API disabled")
+
+            for v in yt.get("recent_20_videos", []):
+                content_rows.append([
+                    today, name, "YouTube", _to_ist(v.get("published_at")),
+                    v.get("duration", ""), v.get("title", ""),
+                    v.get("views", 0), v.get("likes", 0), v.get("comments", 0), "", "",
+                ])
+
+        # Facebook
+        fb = raw.get("facebook", {})
+        fb_fol = fb_vviews = fb_eng = ""
+        if "error" in fb:
+            notes.append(f"FB error: {fb['error'][:80]}")
+        elif "skipped" in fb:
+            notes.append("FB skipped")
+        else:
+            fb_fol = fb.get("followers_count", "")
+            ins = fb.get("insights_28d", {})
+            if ins.get("page_video_views"):
+                fb_vviews = ins["page_video_views"][0].get("value", "")
+            if ins.get("page_post_engagements"):
+                fb_eng = ins["page_post_engagements"][0].get("value", "")
+
+            for r in fb.get("recent_reels", []):
+                content_rows.append([
+                    today, name, "Facebook Reel", _to_ist(r.get("created_time")),
+                    f"{r.get('length_sec', '')}s", (r.get("description") or "").replace("\n", " ")[:120],
+                    r.get("views", 0), r.get("likes", 0), r.get("comments", 0), "", "",
+                ])
+
+        # Instagram
+        ig = raw.get("instagram", {})
+        ig_fol = ig_media = ig_avg_reach = ig_avg_int = ""
+        if "error" in ig:
+            notes.append(f"IG error: {ig['error'][:80]}")
+        elif "skipped" in ig:
+            notes.append("IG skipped")
+        else:
+            prof = ig.get("profile", {})
+            ig_fol = prof.get("followers_count", "")
+            ig_media = prof.get("media_count", "")
+            items = ig.get("recent_20_media", [])
+            reaches = [m.get("insights", {}).get("reach") for m in items if m.get("insights", {}).get("reach") is not None]
+            inters = [m.get("insights", {}).get("total_interactions") for m in items if m.get("insights", {}).get("total_interactions") is not None]
+            if reaches:
+                ig_avg_reach = round(sum(reaches) / len(reaches), 1)
+            if inters:
+                ig_avg_int = round(sum(inters) / len(inters), 1)
+
+            for m in items:
+                mi = m.get("insights", {})
+                content_rows.append([
+                    today, name, "Instagram Reel", _to_ist(m.get("timestamp")),
+                    "", (m.get("caption") or "").replace("\n", " ")[:120],
+                    mi.get("reach", ""), m.get("likes", 0), m.get("comments", 0),
+                    mi.get("saved", ""), mi.get("shares", ""),
+                ])
+
+        overview_rows.append([
+            today, name, yt_handle, yt_subs, yt_views, yt_vids,
+            yt_28_v, yt_28_m, yt_28_avd, yt_28_avp, yt_28_ns,
+            fb_fol, fb_vviews, fb_eng,
+            ig_fol, ig_media, ig_avg_reach, ig_avg_int,
+            " | ".join(notes) or "OK",
+        ])
+
+    _append_rows(sheet_id, headers, "Weekly_Overview", overview_rows)
+    _append_rows(sheet_id, headers, "Recent_Content", content_rows)
+    print(f"Google Sheets synced: {len(overview_rows)} overview rows, {len(content_rows)} content rows.")
+
+
 def call_gemini(api_key, prompt, use_search=False):
     headers = {
         "x-goog-api-key": api_key,
@@ -505,8 +737,6 @@ def update_root_index(slugs, today):
 def main():
     config = load_config()
     gemini_key = _clean(os.environ.get("GEMINI_API_KEY"))
-    if not gemini_key:
-        raise ValueError("Missing GEMINI_API_KEY secret in GitHub Actions.")
 
     channels_cfg = config.get("channels", {})
     all_slugs = list(channels_cfg.keys())
@@ -516,6 +746,7 @@ def main():
         raise ValueError(f"Channel '{target}' not found in AUDIT_CONFIG['channels'].")
 
     today = datetime.date.today().isoformat()
+    all_raw_data = []
 
     for idx, slug in enumerate(selected_slugs):
         ch_cfg = channels_cfg[slug] or {}
@@ -532,6 +763,7 @@ def main():
             "facebook": fetch_facebook_audit(ch_cfg.get("meta", {})),
             "instagram": fetch_instagram_audit(ch_cfg.get("meta", {})),
         }
+        all_raw_data.append(raw_data)
 
         out_dir = os.path.join("reports", slug)
         os.makedirs(out_dir, exist_ok=True)
@@ -542,15 +774,22 @@ def main():
             print(f"Skipping Gemini report for {name}: no valid platform data.")
             continue
 
-        master_report = generate_master_audit(gemini_key, name, niche, raw_data, today)
-        with open(os.path.join(out_dir, f"master_audit_{today}.md"), "w", encoding="utf-8") as f:
-            f.write(master_report)
-        with open(os.path.join(out_dir, "LATEST_AUDIT.md"), "w", encoding="utf-8") as f:
-            f.write(master_report)
+        if gemini_key:
+            master_report = generate_master_audit(gemini_key, name, niche, raw_data, today)
+            with open(os.path.join(out_dir, f"master_audit_{today}.md"), "w", encoding="utf-8") as f:
+                f.write(master_report)
+            with open(os.path.join(out_dir, "LATEST_AUDIT.md"), "w", encoding="utf-8") as f:
+                f.write(master_report)
+            print(f"Completed 27-Part Master Audit for {name}!")
+            if idx < len(selected_slugs) - 1:
+                time.sleep(20)
+        else:
+            print(f"Skipping Gemini report for {name}: GEMINI_API_KEY not set (Sheets-only mode).")
 
-        print(f"Completed 27-Part Master Audit for {name}!")
-        if idx < len(selected_slugs) - 1:
-            time.sleep(20)
+    try:
+        sync_to_google_sheets(all_raw_data)
+    except Exception as e:
+        print(f"Google Sheets sync failed: {e}")
 
     update_root_index(all_slugs, today)
     print("All selected channel audits finished!")
