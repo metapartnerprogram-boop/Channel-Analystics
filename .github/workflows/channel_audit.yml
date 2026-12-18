@@ -1,12 +1,12 @@
-name: Weekly Channel Audit
+name: Daily Channel Audit
 
 on:
   schedule:
-        - cron: '30 23 * * *' # Roz subah 5:00 AM IST (23:30 UTC)
-  workflow_dispatch:     # Manual 1-click run button
+    - cron: '30 23 * * *' # Roz subah 5:00 AM IST (23:30 UTC)
+  workflow_dispatch:       # Manual 1-click run button
     inputs:
       channel:
-        description: 'Kaunsa channel sync karna hai?'
+        description: 'Kaunsa channel audit karna hai?'
         required: true
         default: 'all'
         type: choice
@@ -15,6 +15,14 @@ on:
           - overthinking_seeker
           - khaoftoon
           - bgmi
+      include_27_part_audit:
+        description: '27-Part Master Audit (Gemini) bhi update karein?'
+        required: true
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: read
@@ -34,9 +42,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r channel-audit-bot/requirements.txt
 
-      - name: Sync Channels to Google Sheets
+      - name: Run Full Channel Audit & Sync to Google Sheets
         env:
           TARGET_CHANNEL: ${{ github.event.inputs.channel || 'all' }}
+          RUN_27_PART_AUDIT: ${{ github.event.inputs.include_27_part_audit || 'true' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           AUDIT_CONFIG: ${{ secrets.AUDIT_CONFIG }}
           GSHEET_ID: ${{ secrets.GSHEET_ID }}
           GSHEET_SA_JSON: ${{ secrets.GSHEET_SA_JSON }}
