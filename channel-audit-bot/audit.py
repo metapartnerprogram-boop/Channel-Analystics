@@ -113,24 +113,37 @@ def fetch_youtube_audit(yt_cfg):
         ch = ch_resp["items"][0]
         uploads_id = ch["contentDetails"]["relatedPlaylists"]["uploads"]
 
-        pl_resp = requests.get(
-            "https://www.googleapis.com/youtube/v3/playlistItems",
-            params={"part": "contentDetails", "playlistId": uploads_id, "maxResults": 20},
-            headers=headers,
-            timeout=30,
-        ).json()
-        vid_ids = [i["contentDetails"]["videoId"] for i in pl_resp.get("items", [])]
+        # Paginate through all lifetime uploads (up to 500 videos per channel)
+        vid_ids = []
+        page_token = None
+        while len(vid_ids) < 500:
+            params = {"part": "contentDetails", "playlistId": uploads_id, "maxResults": 50}
+            if page_token:
+                params["pageToken"] = page_token
+            pl_resp = requests.get(
+                "https://www.googleapis.com/youtube/v3/playlistItems",
+                params=params,
+                headers=headers,
+                timeout=30,
+            ).json()
+            items = pl_resp.get("items", [])
+            vid_ids.extend(i["contentDetails"]["videoId"] for i in items)
+            page_token = pl_resp.get("nextPageToken")
+            if not page_token or not items:
+                break
 
-        recent_videos = []
-        if vid_ids:
+        # Fetch full video stats in batches of 50 (YouTube API batch limit)
+        all_videos = []
+        for i in range(0, len(vid_ids), 50):
+            batch = vid_ids[i:i + 50]
             v_resp = requests.get(
                 "https://www.googleapis.com/youtube/v3/videos",
-                params={"part": "snippet,statistics,contentDetails,status", "id": ",".join(vid_ids)},
+                params={"part": "snippet,statistics,contentDetails,status", "id": ",".join(batch)},
                 headers=headers,
                 timeout=30,
             ).json()
             for v in v_resp.get("items", []):
-                recent_videos.append({
+                all_videos.append({
                     "id": v["id"],
                     "title": v["snippet"]["title"],
                     "published_at": v["snippet"]["publishedAt"],
@@ -161,7 +174,7 @@ def fetch_youtube_audit(yt_cfg):
             "custom_url": ch["snippet"].get("customUrl"),
             "statistics": ch["statistics"],
             "analytics_28d_overview": an_overview,
-            "recent_20_videos": recent_videos,
+            "all_videos": all_videos,
         }
     except Exception as e:
         return {"error": str(e)}
@@ -184,27 +197,29 @@ def fetch_facebook_audit(meta_cfg):
         ).json()
         page_token = page_info.get("access_token", user_token)
 
-        reels_resp = requests.get(
-            f"{GRAPH_API}/{page_id}/video_reels",
-            params={
-                "fields": "id,description,created_time,length,views,likes.summary(true),comments.summary(true)",
-                "limit": 20,
-                "access_token": page_token,
-            },
-            timeout=30,
-        ).json()
-        reels = [
-            {
-                "id": r.get("id"),
-                "created_time": r.get("created_time"),
-                "description": (r.get("description") or "")[:180],
-                "length_sec": r.get("length"),
-                "views": r.get("views"),
-                "likes": r.get("likes", {}).get("summary", {}).get("total_count", 0),
-                "comments": r.get("comments", {}).get("summary", {}).get("total_count", 0),
-            }
-            for r in reels_resp.get("data", [])
-        ]
+        # Paginate through all lifetime Facebook Reels (up to 500)
+        reels = []
+        next_url = f"{GRAPH_API}/{page_id}/video_reels"
+        params = {
+            "fields": "id,description,created_time,length,views,likes.summary(true),comments.summary(true)",
+            "limit": 50,
+            "access_token": page_token,
+        }
+        while next_url and len(reels) < 500:
+            r_resp = requests.get(next_url, params=params, timeout=30).json()
+            params = None  # paging.next already includes query params
+            data = r_resp.get("data", [])
+            for r in data:
+                reels.append({
+                    "id": r.get("id"),
+                    "created_time": r.get("created_time"),
+                    "description": (r.get("description") or "")[:180],
+                    "length_sec": r.get("length"),
+                    "views": r.get("views"),
+                    "likes": r.get("likes", {}).get("summary", {}).get("total_count", 0),
+                    "comments": r.get("comments", {}).get("summary", {}).get("total_count", 0),
+                })
+            next_url = r_resp.get("paging", {}).get("next") if data else None
 
         insights = {}
         for metric in ["page_post_engagements", "page_views_total", "page_follows", "page_video_views"]:
@@ -220,7 +235,7 @@ def fetch_facebook_audit(meta_cfg):
             "page_name": page_info.get("name"),
             "followers_count": page_info.get("followers_count"),
             "insights_28d": insights,
-            "recent_reels": reels,
+            "all_reels": reels,
         }
     except Exception as e:
         return {"error": str(e)}
@@ -242,36 +257,38 @@ def fetch_instagram_audit(meta_cfg):
             timeout=30,
         ).json()
 
-        media_resp = requests.get(
-            f"{GRAPH_API}/{ig_id}/media",
-            params={
-                "fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count",
-                "limit": 20,
-                "access_token": token,
-            },
-            timeout=30,
-        ).json()
-
+        # Paginate through all lifetime Instagram media (up to 300)
         media_items = []
-        for m in media_resp.get("data", []):
-            ins = requests.get(
-                f"{GRAPH_API}/{m['id']}/insights",
-                params={"metric": "reach,saved,shares,total_interactions", "access_token": token},
-                timeout=30,
-            ).json()
-            metrics = {d["name"]: d["values"][0]["value"] for d in ins.get("data", []) if d.get("values")}
-            media_items.append({
-                "timestamp": m.get("timestamp"),
-                "type": m.get("media_product_type") or m.get("media_type"),
-                "caption": (m.get("caption") or "")[:180],
-                "likes": m.get("like_count", 0),
-                "comments": m.get("comments_count", 0),
-                "insights": metrics,
-            })
+        next_url = f"{GRAPH_API}/{ig_id}/media"
+        params = {
+            "fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count",
+            "limit": 50,
+            "access_token": token,
+        }
+        while next_url and len(media_items) < 300:
+            m_resp = requests.get(next_url, params=params, timeout=30).json()
+            params = None
+            data = m_resp.get("data", [])
+            for m in data:
+                ins = requests.get(
+                    f"{GRAPH_API}/{m['id']}/insights",
+                    params={"metric": "reach,saved,shares,total_interactions", "access_token": token},
+                    timeout=30,
+                ).json()
+                metrics = {d["name"]: d["values"][0]["value"] for d in ins.get("data", []) if d.get("values")}
+                media_items.append({
+                    "timestamp": m.get("timestamp"),
+                    "type": m.get("media_product_type") or m.get("media_type"),
+                    "caption": (m.get("caption") or "")[:180],
+                    "likes": m.get("like_count", 0),
+                    "comments": m.get("comments_count", 0),
+                    "insights": metrics,
+                })
+            next_url = m_resp.get("paging", {}).get("next") if data else None
 
         return {
             "profile": profile,
-            "recent_20_media": media_items,
+            "all_media": media_items,
         }
     except Exception as e:
         return {"error": str(e)}
@@ -384,7 +401,7 @@ def sync_to_google_sheets(all_raw_data):
             elif "error" in an:
                 notes.append("YT Analytics API disabled")
 
-            for v in yt.get("recent_20_videos", []):
+            for v in yt.get("all_videos", []):
                 content_rows.append([
                     today, name, "YouTube", _to_ist(v.get("published_at")),
                     v.get("duration", ""), v.get("title", ""),
@@ -406,7 +423,7 @@ def sync_to_google_sheets(all_raw_data):
             if ins.get("page_post_engagements"):
                 fb_eng = ins["page_post_engagements"][0].get("value", "")
 
-            for r in fb.get("recent_reels", []):
+            for r in fb.get("all_reels", []):
                 content_rows.append([
                     today, name, "Facebook Reel", _to_ist(r.get("created_time")),
                     f"{r.get('length_sec', '')}s", (r.get("description") or "").replace("\n", " ")[:120],
@@ -424,7 +441,7 @@ def sync_to_google_sheets(all_raw_data):
             prof = ig.get("profile", {})
             ig_fol = prof.get("followers_count", "")
             ig_media = prof.get("media_count", "")
-            items = ig.get("recent_20_media", [])
+            items = ig.get("all_media", [])
             reaches = [m.get("insights", {}).get("reach") for m in items if m.get("insights", {}).get("reach") is not None]
             inters = [m.get("insights", {}).get("total_interactions") for m in items if m.get("insights", {}).get("total_interactions") is not None]
             if reaches:
@@ -450,8 +467,23 @@ def sync_to_google_sheets(all_raw_data):
         ])
 
     _append_rows(sheet_id, headers, "Weekly_Overview", overview_rows)
-    _append_rows(sheet_id, headers, "Recent_Content", content_rows)
-    print(f"Google Sheets synced successfully: {len(overview_rows)} overview rows, {len(content_rows)} content rows.")
+
+    # Clear old Recent_Content rows and write fresh lifetime snapshot (zero duplicates)
+    requests.post(
+        f"{SHEETS_API}/{sheet_id}/values/Recent_Content!A2:K:clear",
+        headers=headers,
+        timeout=30,
+    ).raise_for_status()
+    if content_rows:
+        requests.put(
+            f"{SHEETS_API}/{sheet_id}/values/Recent_Content!A2",
+            params={"valueInputOption": "USER_ENTERED"},
+            headers=headers,
+            json={"values": content_rows},
+            timeout=30,
+        ).raise_for_status()
+
+    print(f"Google Sheets synced successfully: {len(overview_rows)} overview rows, {len(content_rows)} lifetime content rows.")
 
 
 def main():
@@ -469,7 +501,7 @@ def main():
     for slug in selected_slugs:
         ch_cfg = channels_cfg[slug] or {}
         name = ch_cfg.get("name") or CHANNEL_NAMES.get(slug, slug)
-        print(f"=== Fetching live data for {name} ({slug}) ===")
+        print(f"=== Fetching lifetime data for {name} ({slug}) ===")
         all_raw_data.append({
             "audit_date": today,
             "channel_slug": slug,
